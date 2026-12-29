@@ -1,28 +1,12 @@
 import { NextResponse } from "next/server";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { isSupabaseConfigured } from "@/lib/supabase/config";
+import { getServerSession } from "@/lib/cloudflare/auth";
 
 const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
-const MAX_BYTES = 5 * 1024 * 1024; // 5 MB
+const MAX_BYTES = 1.5 * 1024 * 1024; // 1.5 MB inline safe limit until R2 is bound
 
 export async function POST(request: Request) {
-  if (!isSupabaseConfigured()) {
-    return NextResponse.json(
-      { error: "Supabase Storage is not configured yet." },
-      { status: 503 }
-    );
-  }
-
-  const supabase = await createSupabaseServerClient();
-  if (!supabase) {
-    return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
+  const profile = await getServerSession();
+  if (!profile) {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });
   }
 
@@ -42,28 +26,13 @@ export async function POST(request: Request) {
 
   if (file.size > MAX_BYTES) {
     return NextResponse.json(
-      { error: "Image must be 5 MB or smaller" },
+      { error: "Image must be 1.5 MB or smaller (or paste a hosted R2/CDN URL)." },
       { status: 400 }
     );
   }
 
-  const ext = file.name.split(".").pop()?.replace(/[^a-zA-Z0-9]/g, "").toLowerCase() || "jpg";
-  const path = `${user.id}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const bytes = Buffer.from(await file.arrayBuffer());
+  const dataUrl = `data:${file.type};base64,${bytes.toString("base64")}`;
 
-  const { error } = await supabase.storage
-    .from("article-images")
-    .upload(path, file, {
-      contentType: file.type,
-      upsert: false,
-    });
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 400 });
-  }
-
-  const {
-    data: { publicUrl },
-  } = supabase.storage.from("article-images").getPublicUrl(path);
-
-  return NextResponse.json({ url: publicUrl, path }, { status: 201 });
+  return NextResponse.json({ url: dataUrl }, { status: 201 });
 }

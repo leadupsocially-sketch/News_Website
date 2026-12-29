@@ -2,16 +2,10 @@
 
 import Link from "next/link";
 import { Radio, X } from "lucide-react";
-import { useEffect, useState } from "react";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
-import { isSupabaseConfigured } from "@/lib/supabase/config";
-import {
-  LIVE_CHANNEL_NAME,
-  type LiveBusEvent,
-} from "@/lib/live-bus";
+import { useEffect, useRef, useState } from "react";
+import { LIVE_CHANNEL_NAME, type LiveBusEvent } from "@/lib/live-bus";
 import { BreakingTicker } from "./BreakingTicker";
 import type { Article } from "@/lib/types";
-import { mapArticleRow, type ArticleRow } from "@/lib/articles-db";
 
 export function LiveTickerBridge({
   initialItems,
@@ -23,59 +17,40 @@ export function LiveTickerBridge({
     message: string;
     href?: string;
   } | null>(null);
+  const seenIdsRef = useRef<Set<string>>(new Set(initialItems.map((a) => a.id)));
 
   useEffect(() => {
-    const applyArticleUpsert = (incoming: Article) => {
-      const isPublished = (incoming.status ?? "published") === "published";
-      setItems((prev) => {
-        const without = prev.filter((a) => a.id !== incoming.id);
-        if (isPublished && incoming.isBreaking) {
-          return [incoming, ...without];
+    // 1. Lightweight polling (every 20s) for live Cloudflare D1 updates
+    const pollBreaking = async () => {
+      try {
+        const res = await fetch("/api/articles?breaking=1", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          mode?: "cloudflare" | "demo";
+          articles?: Article[];
+        };
+        if (data.mode !== "cloudflare" || !Array.isArray(data.articles)) return;
+
+        const newest = data.articles[0];
+        if (newest && !seenIdsRef.current.has(newest.id)) {
+          seenIdsRef.current.add(newest.id);
+          setNotice({
+            message: `Breaking: ${newest.headline}`,
+            href: `/article/${newest.slug}`,
+          });
         }
-        return without;
-      });
-      if (isPublished) {
-        setNotice({
-          message: `Live update: ${incoming.headline}`,
-          href: `/article/${incoming.slug}`,
-        });
+        setItems(data.articles);
+      } catch {
+        // ignore transient network errors
       }
     };
 
-    // 1. Supabase Realtime listener (when configured)
-    if (isSupabaseConfigured()) {
-      const supabase = createSupabaseBrowserClient();
-      if (supabase) {
-        const channel = supabase
-          .channel("lusf-articles-live")
-          .on(
-            "postgres_changes",
-            { event: "*", schema: "public", table: "articles" },
-            (payload) => {
-              if (payload.eventType === "DELETE") {
-                const deletedId = (payload.old as { id?: string })?.id;
-                if (deletedId) {
-                  setItems((prev) => prev.filter((a) => a.id !== deletedId));
-                }
-                return;
-              }
-              const row = payload.new as ArticleRow | undefined;
-              if (row?.id) {
-                applyArticleUpsert(mapArticleRow(row));
-              }
-            }
-          )
-          .subscribe();
+    const interval = setInterval(pollBreaking, 20000);
 
-        return () => {
-          supabase.removeChannel(channel);
-        };
-      }
-    }
-
-    // 2. Local preview BroadcastChannel listener (zero-config cross-tab sync)
+    // 2. Local preview BroadcastChannel listener (instant cross-tab sync)
+    let bc: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== "undefined") {
-      const bc = new BroadcastChannel(LIVE_CHANNEL_NAME);
+      bc = new BroadcastChannel(LIVE_CHANNEL_NAME);
       bc.onmessage = (event: MessageEvent<LiveBusEvent>) => {
         const data = event.data;
         if (!data) return;
@@ -113,11 +88,12 @@ export function LiveTickerBridge({
           });
         }
       };
-
-      return () => {
-        bc.close();
-      };
     }
+
+    return () => {
+      clearInterval(interval);
+      bc?.close();
+    };
   }, []);
 
   return (

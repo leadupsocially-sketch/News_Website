@@ -23,7 +23,7 @@ export function VideosAdminPanel({
   initialVideos,
   onToast,
 }: {
-  mode: "supabase" | "demo";
+  mode: "cloudflare" | "demo";
   isEditor: boolean;
   initialBroadcast: BroadcastSettings;
   initialVideos: VideoItem[];
@@ -86,7 +86,7 @@ export function VideosAdminPanel({
       updatedAt: new Date().toISOString(),
     };
 
-    if (mode === "supabase") {
+    if (mode === "cloudflare") {
       const res = await fetch("/api/broadcast", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -135,7 +135,7 @@ export function VideosAdminPanel({
     }
     setAddingVideo(true);
 
-    if (mode === "supabase") {
+    if (mode === "cloudflare") {
       const res = await fetch("/api/videos", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -190,7 +190,7 @@ export function VideosAdminPanel({
   };
 
   const handleDeleteVideo = async (id: string) => {
-    if (mode === "supabase") {
+    if (mode === "cloudflare") {
       const res = await fetch(`/api/videos/${id}`, { method: "DELETE" });
       if (!res.ok) {
         onToast("Could not delete video.");

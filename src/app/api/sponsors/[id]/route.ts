@@ -1,46 +1,32 @@
 import { NextResponse } from "next/server";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { isSupabaseConfigured } from "@/lib/supabase/config";
-import { mapSponsorRow, type SponsorRow } from "@/lib/sponsors-db";
+import { isCloudflareD1Configured } from "@/lib/cloudflare/config";
+import { d1Query } from "@/lib/cloudflare/d1";
+import { getServerSession } from "@/lib/cloudflare/auth";
+import { mapD1Sponsor, type D1SponsorRow } from "@/lib/cloudflare/mappers";
 import { sponsorInputSchema } from "@/lib/validation";
 
 export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  if (!isSupabaseConfigured()) {
-    return NextResponse.json({ error: "Supabase is not configured" }, { status: 503 });
+  if (!isCloudflareD1Configured()) {
+    return NextResponse.json(
+      { error: "Cloudflare D1 is not configured" },
+      { status: 503 }
+    );
   }
 
-  const { id } = await params;
-  const supabase = await createSupabaseServerClient();
-  if (!supabase) {
-    return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-  }
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-
-  if (profile?.role !== "editor") {
+  const profile = await getServerSession();
+  if (!profile || profile.role !== "editor") {
     return NextResponse.json(
       { error: "Only editors can edit sponsors" },
       { status: 403 }
     );
   }
 
+  const { id } = await params;
   const json = await request.json().catch(() => null);
   const parsed = sponsorInputSchema.partial().safeParse(json);
-
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Validation failed", details: parsed.error.flatten().fieldErrors },
@@ -49,70 +35,80 @@ export async function PATCH(
   }
 
   const input = parsed.data;
-  const updates: Record<string, unknown> = {};
-  if (input.name !== undefined) updates.name = input.name;
-  if (input.tagline !== undefined) updates.tagline = input.tagline;
-  if (input.ctaLabel !== undefined) updates.cta_label = input.ctaLabel;
-  if (input.href !== undefined) updates.href = input.href;
-  if (input.position !== undefined) updates.position = input.position;
-  if (input.logoUrl !== undefined) updates.logo_url = input.logoUrl || null;
-  if (input.monogram !== undefined) updates.monogram = input.monogram.toUpperCase();
-  if (input.active !== undefined) updates.active = input.active;
-  if (input.startDate !== undefined) updates.start_date = input.startDate;
-  if (input.endDate !== undefined) updates.end_date = input.endDate || null;
+  const updates: string[] = ["updated_at = ?"];
+  const values: unknown[] = [new Date().toISOString()];
 
-  const { data, error } = await supabase
-    .from("sponsors")
-    .update(updates)
-    .eq("id", id)
-    .select("*")
-    .single();
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 400 });
+  if (input.name !== undefined) {
+    updates.push("name = ?");
+    values.push(input.name);
+  }
+  if (input.tagline !== undefined) {
+    updates.push("tagline = ?");
+    values.push(input.tagline);
+  }
+  if (input.ctaLabel !== undefined) {
+    updates.push("cta_label = ?");
+    values.push(input.ctaLabel);
+  }
+  if (input.href !== undefined) {
+    updates.push("href = ?");
+    values.push(input.href);
+  }
+  if (input.position !== undefined) {
+    updates.push("position = ?");
+    values.push(input.position);
+  }
+  if (input.logoUrl !== undefined) {
+    updates.push("logo_url = ?");
+    values.push(input.logoUrl || null);
+  }
+  if (input.monogram !== undefined) {
+    updates.push("monogram = ?");
+    values.push(input.monogram.toUpperCase());
+  }
+  if (input.active !== undefined) {
+    updates.push("active = ?");
+    values.push(input.active ? 1 : 0);
+  }
+  if (input.startDate !== undefined) {
+    updates.push("start_date = ?");
+    values.push(input.startDate);
+  }
+  if (input.endDate !== undefined) {
+    updates.push("end_date = ?");
+    values.push(input.endDate || null);
   }
 
-  return NextResponse.json({ sponsor: mapSponsorRow(data as SponsorRow) });
+  values.push(id);
+  await d1Query(`UPDATE sponsors SET ${updates.join(", ")} WHERE id = ?`, values);
+
+  const rows = await d1Query<D1SponsorRow>(
+    "SELECT * FROM sponsors WHERE id = ? LIMIT 1",
+    [id]
+  );
+  return NextResponse.json({ sponsor: mapD1Sponsor(rows[0]) });
 }
 
 export async function DELETE(
   _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  if (!isSupabaseConfigured()) {
-    return NextResponse.json({ error: "Supabase is not configured" }, { status: 503 });
+  if (!isCloudflareD1Configured()) {
+    return NextResponse.json(
+      { error: "Cloudflare D1 is not configured" },
+      { status: 503 }
+    );
   }
 
-  const { id } = await params;
-  const supabase = await createSupabaseServerClient();
-  if (!supabase) {
-    return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-  }
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-
-  if (profile?.role !== "editor") {
+  const profile = await getServerSession();
+  if (!profile || profile.role !== "editor") {
     return NextResponse.json(
       { error: "Only editors can delete sponsors" },
       { status: 403 }
     );
   }
 
-  const { error } = await supabase.from("sponsors").delete().eq("id", id);
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 400 });
-  }
-
+  const { id } = await params;
+  await d1Query("DELETE FROM sponsors WHERE id = ?", [id]);
   return NextResponse.json({ deleted: true });
 }

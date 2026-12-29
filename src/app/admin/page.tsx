@@ -1,27 +1,26 @@
 import type { Metadata } from "next";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { isSupabaseConfigured } from "@/lib/supabase/config";
+import { getBackendMode } from "@/lib/cloudflare/config";
+import { getServerSession } from "@/lib/cloudflare/auth";
+import { d1Query } from "@/lib/cloudflare/d1";
 import {
-  mapArticleRow,
-  mapEnquiryRow,
-  mapProfileRow,
-  type ArticleRow,
-} from "@/lib/articles-db";
-import {
-  DEFAULT_BROADCAST_SETTINGS,
-  mapBroadcastRow,
-  mapVideoRow,
-  type BroadcastSettingsRow,
-  type VideoRow,
-} from "@/lib/media-db";
-import { mapSponsorRow, type SponsorRow } from "@/lib/sponsors-db";
+  mapD1Article,
+  mapD1Broadcast,
+  mapD1Enquiry,
+  mapD1Sponsor,
+  mapD1Video,
+  type D1ArticleRow,
+  type D1BroadcastRow,
+  type D1EnquiryRow,
+  type D1SponsorRow,
+  type D1VideoRow,
+} from "@/lib/cloudflare/mappers";
+import { DEFAULT_BROADCAST_SETTINGS } from "@/lib/media-db";
 import {
   SAMPLE_ARTICLES,
   SAMPLE_SPONSORS,
   SAMPLE_VIDEOS,
 } from "@/data/sample-content";
 import type {
-  AdminProfile,
   Article,
   BroadcastSettings,
   EnquiryItem,
@@ -36,7 +35,9 @@ export const metadata: Metadata = {
 };
 
 export default async function AdminPage() {
-  if (!isSupabaseConfigured()) {
+  const mode = getBackendMode();
+
+  if (mode === "demo") {
     return (
       <AdminClient
         mode="demo"
@@ -57,77 +58,45 @@ export default async function AdminPage() {
     );
   }
 
-  const supabase = await createSupabaseServerClient();
-  let profile: AdminProfile | null = null;
+  const profile = await getServerSession();
   let articles: Article[] = [];
   let enquiries: EnquiryItem[] = [];
   let videos: VideoItem[] = [];
   let broadcast: BroadcastSettings = DEFAULT_BROADCAST_SETTINGS;
   let sponsors: SponsorSlotData[] = [];
 
-  if (supabase) {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+  if (profile) {
+    try {
+      const articleRows = await d1Query<D1ArticleRow>(
+        "SELECT * FROM articles ORDER BY updated_at DESC"
+      );
+      articles = articleRows.map(mapD1Article);
 
-    if (user) {
-      const { data: profileRow } = await supabase
-        .from("profiles")
-        .select("id, email, full_name, role, beat")
-        .eq("id", user.id)
-        .single();
-
-      if (profileRow) {
-        profile = mapProfileRow(profileRow);
-      }
-
-      const { data: articleRows } = await supabase
-        .from("articles")
-        .select("*")
-        .order("updated_at", { ascending: false });
-
-      if (articleRows) {
-        articles = (articleRows as ArticleRow[]).map(mapArticleRow);
-      }
-
-      if (profile?.role === "editor") {
-        const [
-          { data: enquiryRows },
-          { data: videoRows },
-          { data: bRow },
-          { data: sponsorRows },
-        ] = await Promise.all([
-          supabase
-            .from("enquiries")
-            .select("*")
-            .order("created_at", { ascending: false }),
-          supabase
-            .from("videos")
-            .select("*")
-            .order("published_at", { ascending: false }),
-          supabase
-            .from("broadcast_settings")
-            .select("*")
-            .eq("id", 1)
-            .single(),
-          supabase
-            .from("sponsors")
-            .select("*")
-            .order("created_at", { ascending: false }),
+      if (profile.role === "editor") {
+        const [enquiryRows, videoRows, bRows, sponsorRows] = await Promise.all([
+          d1Query<D1EnquiryRow>(
+            "SELECT * FROM enquiries ORDER BY created_at DESC"
+          ),
+          d1Query<D1VideoRow>("SELECT * FROM videos ORDER BY published_at DESC"),
+          d1Query<D1BroadcastRow>(
+            "SELECT * FROM broadcast_settings WHERE id = 1 LIMIT 1"
+          ),
+          d1Query<D1SponsorRow>("SELECT * FROM sponsors ORDER BY created_at DESC"),
         ]);
 
-        if (enquiryRows) enquiries = enquiryRows.map(mapEnquiryRow);
-        if (videoRows) videos = (videoRows as VideoRow[]).map(mapVideoRow);
-        if (bRow) broadcast = mapBroadcastRow(bRow as BroadcastSettingsRow);
-        if (sponsorRows)
-          sponsors = (sponsorRows as SponsorRow[]).map(mapSponsorRow);
+        enquiries = enquiryRows.map(mapD1Enquiry);
+        videos = videoRows.map(mapD1Video);
+        if (bRows[0]) broadcast = mapD1Broadcast(bRows[0]);
+        sponsors = sponsorRows.map(mapD1Sponsor);
       }
+    } catch {
+      // Tables may still be pending schema execution in Cloudflare D1
     }
   }
 
   return (
     <AdminClient
-      mode="supabase"
+      mode="cloudflare"
       initialProfile={profile}
       initialArticles={articles}
       initialEnquiries={enquiries}

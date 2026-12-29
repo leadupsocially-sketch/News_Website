@@ -58,7 +58,7 @@ export function ArticleEditor({
 }: {
   article: Article | null;
   profile: AdminProfile;
-  mode: "supabase" | "demo";
+  mode: "cloudflare" | "demo";
   onSave: (payload: ArticleEditorSubmitPayload) => Promise<string | null>;
   onClose: () => void;
 }) {
@@ -128,7 +128,7 @@ export function ArticleEditor({
 
     setUploading(true);
     try {
-      if (mode === "supabase") {
+      if (mode === "cloudflare") {
         const fd = new FormData();
         fd.append("file", file);
         const res = await fetch("/api/uploads", {
@@ -434,7 +434,7 @@ export function ArticleEditor({
             <div className="border border-rule bg-paper-bright p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <label className="text-[0.74rem] font-bold uppercase tracking-[0.12em] text-ink">
-                  Lead Photo ({mode === "supabase" ? "Supabase Storage" : "Local Preview"})
+                  Lead Photo ({mode === "cloudflare" ? "Upload / R2 URL" : "Local Preview"})
                 </label>
                 <label className="inline-flex items-center gap-1.5 bg-ink hover:bg-accent text-paper-bright text-[0.72rem] font-bold uppercase tracking-[0.12em] px-3 py-1.5 cursor-pointer transition-colors">
                   {uploading ? (

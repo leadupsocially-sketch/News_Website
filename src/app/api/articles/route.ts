@@ -1,7 +1,9 @@
+import { randomUUID } from "crypto";
 import { NextResponse } from "next/server";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { isSupabaseConfigured } from "@/lib/supabase/config";
-import { mapArticleRow, type ArticleRow } from "@/lib/articles-db";
+import { getBackendMode, isCloudflareD1Configured } from "@/lib/cloudflare/config";
+import { d1Query } from "@/lib/cloudflare/d1";
+import { getServerSession } from "@/lib/cloudflare/auth";
+import { mapD1Article, type D1ArticleRow } from "@/lib/cloudflare/mappers";
 import {
   articleInputSchema,
   calculateReadTime,
@@ -9,65 +11,55 @@ import {
 } from "@/lib/validation";
 import { SAMPLE_ARTICLES } from "@/data/sample-content";
 
-export async function GET() {
-  if (!isSupabaseConfigured()) {
+export async function GET(request: Request) {
+  const { searchParams } = new URL(request.url);
+  const breakingOnly = searchParams.get("breaking") === "1";
+
+  if (!isCloudflareD1Configured()) {
+    const list = SAMPLE_ARTICLES.map((a) => ({
+      ...a,
+      status: a.status ?? "published",
+    }));
     return NextResponse.json({
       mode: "demo",
-      articles: SAMPLE_ARTICLES.map((a) => ({ ...a, status: a.status ?? "published" })),
+      articles: breakingOnly ? list.filter((a) => a.isBreaking) : list,
     });
   }
 
-  const supabase = await createSupabaseServerClient();
-  if (!supabase) {
-    return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
+  try {
+    const sql = breakingOnly
+      ? "SELECT * FROM articles WHERE status = 'published' AND is_breaking = 1 ORDER BY published_at DESC LIMIT 12"
+      : "SELECT * FROM articles ORDER BY published_at DESC";
+    const rows = await d1Query<D1ArticleRow>(sql);
+    return NextResponse.json({
+      mode: getBackendMode(),
+      articles: rows.map(mapD1Article),
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Database error" },
+      { status: 500 }
+    );
   }
-
-  const { data, error } = await supabase
-    .from("articles")
-    .select("*")
-    .order("published_at", { ascending: false });
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
-  }
-
-  return NextResponse.json({
-    mode: "supabase",
-    articles: (data as ArticleRow[]).map(mapArticleRow),
-  });
 }
 
 export async function POST(request: Request) {
-  if (!isSupabaseConfigured()) {
+  if (!isCloudflareD1Configured()) {
     return NextResponse.json(
       {
-        error: "Supabase is not configured. Use Demo Mode in /admin or add credentials to .env.local.",
+        error:
+          "Cloudflare D1 is not configured yet. Changes run in local preview mode.",
       },
       { status: 503 }
     );
   }
 
-  const supabase = await createSupabaseServerClient();
-  if (!supabase) {
-    return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-  }
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("id, full_name, role, beat")
-    .eq("id", user.id)
-    .single();
-
+  const profile = await getServerSession();
   if (!profile) {
-    return NextResponse.json({ error: "Newsroom profile missing" }, { status: 403 });
+    return NextResponse.json(
+      { error: "Authentication required" },
+      { status: 401 }
+    );
   }
 
   const json = await request.json().catch(() => null);
@@ -82,53 +74,70 @@ export async function POST(request: Request) {
 
   const input = parsed.data;
   const isEditor = profile.role === "editor";
-
-  // Enforce reporter restrictions server-side (mirrors RLS)
+  const now = new Date().toISOString();
+  const id = randomUUID();
   const finalStatus = isEditor ? input.status : "draft";
-  const finalIsBreaking = isEditor ? input.isBreaking : false;
-  const finalIsLead = isEditor ? input.isLead : false;
-  const slug = input.slug || `${slugifyHeadline(input.headline)}-${Date.now().toString(36)}`;
+  const slug =
+    input.slug || `${slugifyHeadline(input.headline)}-${Date.now().toString(36)}`;
+  const publishedAt =
+    finalStatus === "scheduled" && input.scheduledAt ? input.scheduledAt : now;
+  const readTime = calculateReadTime(input.body);
 
-  const payload = {
-    slug,
-    headline: input.headline,
-    deck: input.deck,
-    category: input.category,
-    tags: input.tags,
-    author_id: user.id,
-    author_name: input.authorName || profile.full_name,
-    author_role: input.authorRole || (isEditor ? "Editor" : "Reporter"),
-    author_beat: input.authorBeat || profile.beat,
-    location: input.location,
-    body: input.body,
-    pull_quote: input.pullQuote || null,
-    image_url: input.imageUrl || null,
-    image_caption: input.imageCaption || null,
-    image_credit: input.imageCredit || null,
-    youtube_url: input.youtubeUrl || null,
-    status: finalStatus,
-    scheduled_at:
-      finalStatus === "scheduled" && input.scheduledAt ? input.scheduledAt : null,
-    published_at:
-      finalStatus === "scheduled" && input.scheduledAt
-        ? input.scheduledAt
-        : new Date().toISOString(),
-    read_time_minutes: calculateReadTime(input.body),
-    is_breaking: finalIsBreaking,
-    is_lead: finalIsLead,
-    is_secondary: isEditor ? input.isSecondary : false,
-    is_brief: input.isBrief,
-  };
+  try {
+    await d1Query(
+      `INSERT INTO articles (
+        id, slug, headline, deck, category, tags_json,
+        author_id, author_name, author_role, author_beat,
+        location, body_json, pull_quote,
+        image_url, image_caption, image_credit, youtube_url,
+        status, scheduled_at, published_at, updated_at, read_time_minutes,
+        is_breaking, is_lead, is_secondary, is_brief
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [
+        id,
+        slug,
+        input.headline,
+        input.deck,
+        input.category,
+        JSON.stringify(input.tags),
+        profile.id,
+        input.authorName || profile.fullName,
+        input.authorRole || (isEditor ? "Editor" : "Reporter"),
+        input.authorBeat || profile.beat,
+        input.location,
+        JSON.stringify(input.body),
+        input.pullQuote || null,
+        input.imageUrl || null,
+        input.imageCaption || null,
+        input.imageCredit || null,
+        input.youtubeUrl || null,
+        finalStatus,
+        finalStatus === "scheduled" && input.scheduledAt
+          ? input.scheduledAt
+          : null,
+        publishedAt,
+        now,
+        readTime,
+        isEditor && input.isBreaking ? 1 : 0,
+        isEditor && input.isLead ? 1 : 0,
+        isEditor && input.isSecondary ? 1 : 0,
+        input.isBrief ? 1 : 0,
+      ]
+    );
 
-  const { data, error } = await supabase
-    .from("articles")
-    .insert(payload)
-    .select("*")
-    .single();
+    const rows = await d1Query<D1ArticleRow>(
+      "SELECT * FROM articles WHERE id = ? LIMIT 1",
+      [id]
+    );
 
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 400 });
+    return NextResponse.json(
+      { article: mapD1Article(rows[0]) },
+      { status: 201 }
+    );
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Insert failed" },
+      { status: 400 }
+    );
   }
-
-  return NextResponse.json({ article: mapArticleRow(data as ArticleRow) }, { status: 201 });
 }

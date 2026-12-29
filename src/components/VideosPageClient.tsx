@@ -5,14 +5,6 @@ import { useEffect, useState } from "react";
 import type { BroadcastSettings, VideoItem } from "@/lib/types";
 import { CATEGORY_MAP } from "@/lib/site-config";
 import { formatShortDate } from "@/lib/format";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
-import { isSupabaseConfigured } from "@/lib/supabase/config";
-import {
-  mapBroadcastRow,
-  mapVideoRow,
-  type BroadcastSettingsRow,
-  type VideoRow,
-} from "@/lib/media-db";
 import {
   DEMO_BROADCAST_KEY,
   DEMO_VIDEOS_KEY,
@@ -32,49 +24,34 @@ export function VideosPageClient({
   const [videos, setVideos] = useState<VideoItem[]>(initialVideos);
 
   useEffect(() => {
-    if (isSupabaseConfigured()) {
-      const supabase = createSupabaseBrowserClient();
-      if (supabase) {
-        const channel = supabase
-          .channel("lusf-videos-page")
-          .on(
-            "postgres_changes",
-            { event: "*", schema: "public", table: "broadcast_settings" },
-            (payload) => {
-              const row = payload.new as BroadcastSettingsRow | undefined;
-              if (row?.id === 1) {
-                setBroadcast(mapBroadcastRow(row));
-              }
-            }
-          )
-          .on(
-            "postgres_changes",
-            { event: "*", schema: "public", table: "videos" },
-            (payload) => {
-              if (payload.eventType === "DELETE") {
-                const deletedId = (payload.old as { id?: string })?.id;
-                if (deletedId) {
-                  setVideos((prev) => prev.filter((v) => v.id !== deletedId));
-                }
-                return;
-              }
-              const row = payload.new as VideoRow | undefined;
-              if (row?.id) {
-                const mapped = mapVideoRow(row);
-                setVideos((prev) => [
-                  mapped,
-                  ...prev.filter((v) => v.id !== mapped.id),
-                ]);
-              }
-            }
-          )
-          .subscribe();
-
-        return () => {
-          supabase.removeChannel(channel);
-        };
+    const syncRemote = async () => {
+      try {
+        const [bRes, vRes] = await Promise.all([
+          fetch("/api/broadcast", { cache: "no-store" }),
+          fetch("/api/videos", { cache: "no-store" }),
+        ]);
+        if (bRes.ok) {
+          const bData = (await bRes.json()) as {
+            mode?: string;
+            broadcast?: BroadcastSettings;
+          };
+          if (bData.mode === "cloudflare" && bData.broadcast) {
+            setBroadcast(bData.broadcast);
+          }
+        }
+        if (vRes.ok) {
+          const vData = (await vRes.json()) as {
+            mode?: string;
+            videos?: VideoItem[];
+          };
+          if (vData.mode === "cloudflare" && Array.isArray(vData.videos)) {
+            setVideos(vData.videos);
+          }
+        }
+      } catch {
+        // ignore transient network errors
       }
-    }
+    };
 
     const loadLocal = () => {
       try {
@@ -87,22 +64,31 @@ export function VideosPageClient({
       }
     };
 
-    Promise.resolve().then(loadLocal);
+    Promise.resolve().then(() => {
+      loadLocal();
+      void syncRemote();
+    });
 
+    const interval = setInterval(syncRemote, 25000);
+    let bc: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== "undefined") {
-      const bc = new BroadcastChannel(LIVE_CHANNEL_NAME);
+      bc = new BroadcastChannel(LIVE_CHANNEL_NAME);
       bc.onmessage = (e: MessageEvent<LiveBusEvent>) => {
         if (e.data?.type === "broadcast_updated" || e.data?.type === "videos_updated") {
           loadLocal();
+          void syncRemote();
         }
       };
-      return () => bc.close();
     }
+
+    return () => {
+      clearInterval(interval);
+      bc?.close();
+    };
   }, []);
 
   return (
     <>
-      {/* Featured Live Player or Off-Air Notice */}
       <section aria-label="Featured live broadcast" className="mb-12">
         {broadcast.isLive ? (
           <div className="bg-ink text-paper-bright p-5 sm:p-8 border border-rule-strong">
@@ -152,7 +138,6 @@ export function VideosPageClient({
         )}
       </section>
 
-      {/* Latest Uploads Grid */}
       <section aria-label="Latest video uploads">
         <div className="border-t-2 border-t-rule-strong pt-3 mb-6">
           <h2 className="font-masthead text-2xl sm:text-3xl font-bold text-ink">

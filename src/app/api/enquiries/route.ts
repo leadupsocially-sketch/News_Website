@@ -1,53 +1,38 @@
+import { randomUUID } from "crypto";
 import { NextResponse } from "next/server";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { isSupabaseConfigured } from "@/lib/supabase/config";
+import { isCloudflareD1Configured } from "@/lib/cloudflare/config";
+import { d1Query } from "@/lib/cloudflare/d1";
+import { getServerSession } from "@/lib/cloudflare/auth";
+import { mapD1Enquiry, type D1EnquiryRow } from "@/lib/cloudflare/mappers";
 import { enquiryInputSchema } from "@/lib/validation";
-import { mapEnquiryRow } from "@/lib/articles-db";
 
 export async function GET() {
-  if (!isSupabaseConfigured()) {
+  if (!isCloudflareD1Configured()) {
     return NextResponse.json({ mode: "demo", enquiries: [] });
   }
 
-  const supabase = await createSupabaseServerClient();
-  if (!supabase) {
-    return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-  }
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-
-  if (profile?.role !== "editor") {
+  const profile = await getServerSession();
+  if (!profile || profile.role !== "editor") {
     return NextResponse.json(
       { error: "Only editors can view enquiries" },
       { status: 403 }
     );
   }
 
-  const { data, error } = await supabase
-    .from("enquiries")
-    .select("*")
-    .order("created_at", { ascending: false });
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  try {
+    const rows = await d1Query<D1EnquiryRow>(
+      "SELECT * FROM enquiries ORDER BY created_at DESC"
+    );
+    return NextResponse.json({
+      mode: "cloudflare",
+      enquiries: rows.map(mapD1Enquiry),
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Database error" },
+      { status: 500 }
+    );
   }
-
-  return NextResponse.json({
-    mode: "supabase",
-    enquiries: (data ?? []).map(mapEnquiryRow),
-  });
 }
 
 export async function POST(request: Request) {
@@ -56,12 +41,18 @@ export async function POST(request: Request) {
 
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "Please check your form details.", details: parsed.error.flatten().fieldErrors },
+      {
+        error: "Please check your form details.",
+        details: parsed.error.flatten().fieldErrors,
+      },
       { status: 400 }
     );
   }
 
-  if (!isSupabaseConfigured()) {
+  const now = new Date().toISOString();
+  const id = randomUUID();
+
+  if (!isCloudflareD1Configured()) {
     return NextResponse.json(
       {
         mode: "demo",
@@ -70,30 +61,34 @@ export async function POST(request: Request) {
           id: `demo-${Date.now()}`,
           ...parsed.data,
           status: "new",
-          createdAt: new Date().toISOString(),
+          createdAt: now,
         },
       },
       { status: 201 }
     );
   }
 
-  const supabase = await createSupabaseServerClient();
-  if (!supabase) {
-    return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
+  try {
+    await d1Query(
+      `INSERT INTO enquiries (id, type, name, email, organization, subject, message, status, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+      [
+        id,
+        parsed.data.type,
+        parsed.data.name,
+        parsed.data.email,
+        parsed.data.organization || null,
+        parsed.data.subject,
+        parsed.data.message,
+        "new",
+        now,
+      ]
+    );
+    return NextResponse.json({ mode: "cloudflare", saved: true }, { status: 201 });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Could not save enquiry" },
+      { status: 500 }
+    );
   }
-
-  const { error } = await supabase.from("enquiries").insert({
-    type: parsed.data.type,
-    name: parsed.data.name,
-    email: parsed.data.email,
-    organization: parsed.data.organization || null,
-    subject: parsed.data.subject,
-    message: parsed.data.message,
-  });
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 400 });
-  }
-
-  return NextResponse.json({ mode: "supabase", saved: true }, { status: 201 });
 }

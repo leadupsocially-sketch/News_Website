@@ -1,12 +1,14 @@
+import { randomUUID } from "crypto";
 import { NextResponse } from "next/server";
-import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { isSupabaseConfigured } from "@/lib/supabase/config";
-import { mapSponsorRow, type SponsorRow } from "@/lib/sponsors-db";
+import { isCloudflareD1Configured } from "@/lib/cloudflare/config";
+import { d1Query } from "@/lib/cloudflare/d1";
+import { getServerSession } from "@/lib/cloudflare/auth";
+import { mapD1Sponsor, type D1SponsorRow } from "@/lib/cloudflare/mappers";
 import { sponsorInputSchema } from "@/lib/validation";
 import { SAMPLE_SPONSORS } from "@/data/sample-content";
 
 export async function GET() {
-  if (!isSupabaseConfigured()) {
+  if (!isCloudflareD1Configured()) {
     return NextResponse.json({
       mode: "demo",
       sponsors: Object.values(SAMPLE_SPONSORS).map((s) => ({
@@ -17,53 +19,32 @@ export async function GET() {
     });
   }
 
-  const supabase = await createSupabaseServerClient();
-  if (!supabase) {
-    return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
+  try {
+    const rows = await d1Query<D1SponsorRow>(
+      "SELECT * FROM sponsors ORDER BY created_at DESC"
+    );
+    return NextResponse.json({
+      mode: "cloudflare",
+      sponsors: rows.map(mapD1Sponsor),
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Database error" },
+      { status: 500 }
+    );
   }
-
-  const { data, error } = await supabase
-    .from("sponsors")
-    .select("*")
-    .order("created_at", { ascending: false });
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
-  }
-
-  return NextResponse.json({
-    mode: "supabase",
-    sponsors: (data as SponsorRow[]).map(mapSponsorRow),
-  });
 }
 
 export async function POST(request: Request) {
-  if (!isSupabaseConfigured()) {
+  if (!isCloudflareD1Configured()) {
     return NextResponse.json(
-      { error: "Supabase is not configured. Changes run in local preview mode." },
+      { error: "Cloudflare D1 is not configured yet." },
       { status: 503 }
     );
   }
 
-  const supabase = await createSupabaseServerClient();
-  if (!supabase) {
-    return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
-  }
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) {
-    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-  }
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-
-  if (profile?.role !== "editor") {
+  const profile = await getServerSession();
+  if (!profile || profile.role !== "editor") {
     return NextResponse.json(
       { error: "Only editors can manage sponsors" },
       { status: 403 }
@@ -72,7 +53,6 @@ export async function POST(request: Request) {
 
   const json = await request.json().catch(() => null);
   const parsed = sponsorInputSchema.safeParse(json);
-
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Validation failed", details: parsed.error.flatten().fieldErrors },
@@ -81,29 +61,34 @@ export async function POST(request: Request) {
   }
 
   const input = parsed.data;
-  const { data, error } = await supabase
-    .from("sponsors")
-    .insert({
-      name: input.name,
-      tagline: input.tagline,
-      cta_label: input.ctaLabel,
-      href: input.href,
-      position: input.position,
-      logo_url: input.logoUrl || null,
-      monogram: input.monogram.toUpperCase(),
-      active: input.active,
-      start_date: input.startDate,
-      end_date: input.endDate || null,
-    })
-    .select("*")
-    .single();
+  const id = randomUUID();
+  const now = new Date().toISOString();
 
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 400 });
-  }
+  await d1Query(
+    `INSERT INTO sponsors (id, name, tagline, cta_label, href, position, logo_url, monogram, active, start_date, end_date, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    [
+      id,
+      input.name,
+      input.tagline,
+      input.ctaLabel,
+      input.href,
+      input.position,
+      input.logoUrl || null,
+      input.monogram.toUpperCase(),
+      input.active ? 1 : 0,
+      input.startDate,
+      input.endDate || null,
+      now,
+    ]
+  );
 
+  const rows = await d1Query<D1SponsorRow>(
+    "SELECT * FROM sponsors WHERE id = ? LIMIT 1",
+    [id]
+  );
   return NextResponse.json(
-    { sponsor: mapSponsorRow(data as SponsorRow) },
+    { sponsor: mapD1Sponsor(rows[0]) },
     { status: 201 }
   );
 }

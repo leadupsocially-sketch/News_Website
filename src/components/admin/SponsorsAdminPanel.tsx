@@ -21,7 +21,7 @@ export function SponsorsAdminPanel({
   initialSponsors,
   onToast,
 }: {
-  mode: "supabase" | "demo";
+  mode: "cloudflare" | "demo";
   isEditor: boolean;
   initialSponsors: SponsorSlotData[];
   onToast: (msg: string) => void;
@@ -86,7 +86,7 @@ export function SponsorsAdminPanel({
     setErrorMsg(null);
     setUploading(true);
     try {
-      if (mode === "supabase") {
+      if (mode === "cloudflare") {
         const fd = new FormData();
         fd.append("file", file);
         const res = await fetch("/api/uploads", { method: "POST", body: fd });
@@ -134,7 +134,7 @@ export function SponsorsAdminPanel({
       "SP";
 
     setSaving(true);
-    if (mode === "supabase") {
+    if (mode === "cloudflare") {
       const res = await fetch("/api/sponsors", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -190,7 +190,7 @@ export function SponsorsAdminPanel({
 
   const handleToggleActive = async (sponsor: SponsorSlotData) => {
     const nextActive = !sponsor.active;
-    if (mode === "supabase") {
+    if (mode === "cloudflare") {
       const res = await fetch(`/api/sponsors/${sponsor.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -214,7 +214,7 @@ export function SponsorsAdminPanel({
   };
 
   const handleDelete = async (id: string) => {
-    if (mode === "supabase") {
+    if (mode === "cloudflare") {
       const res = await fetch(`/api/sponsors/${id}`, { method: "DELETE" });
       if (!res.ok) {
         onToast("Could not delete sponsor.");

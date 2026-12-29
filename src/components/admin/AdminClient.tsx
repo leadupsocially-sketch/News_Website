@@ -30,7 +30,6 @@ import type {
 } from "@/lib/types";
 import { CATEGORIES, CATEGORY_MAP, SITE_CONFIG } from "@/lib/site-config";
 import { cn, formatArticleTimestamp } from "@/lib/format";
-import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   DEMO_ARTICLES_KEY,
   publishLiveEvent,
@@ -73,7 +72,7 @@ export function AdminClient({
   initialBroadcast,
   initialSponsors,
 }: {
-  mode: "supabase" | "demo";
+  mode: "cloudflare" | "demo";
   initialProfile: AdminProfile | null;
   initialArticles: Article[];
   initialEnquiries: EnquiryItem[];
@@ -146,21 +145,20 @@ export function AdminClient({
   };
 
   // Sign in handlers
-  const handleSupabaseLogin = async (e: React.FormEvent) => {
+  const handleCloudflareLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthLoading(true);
     setAuthError(null);
 
-    const supabase = createSupabaseBrowserClient();
-    if (!supabase) {
-      setAuthError("Supabase client unavailable.");
-      setAuthLoading(false);
-      return;
-    }
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    const data = (await res.json()) as { error?: string };
 
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) {
-      setAuthError(error.message);
+    if (!res.ok) {
+      setAuthError(data.error ?? "Sign in failed.");
       setAuthLoading(false);
       return;
     }
@@ -178,9 +176,8 @@ export function AdminClient({
   };
 
   const handleSignOut = async () => {
-    if (mode === "supabase") {
-      const supabase = createSupabaseBrowserClient();
-      await supabase?.auth.signOut();
+    if (mode === "cloudflare") {
+      await fetch("/api/auth/logout", { method: "POST" });
       window.location.reload();
       return;
     }
@@ -203,7 +200,7 @@ export function AdminClient({
   ): Promise<string | null> => {
     if (!profile) return "Not authenticated.";
 
-    if (mode === "supabase") {
+    if (mode === "cloudflare") {
       const endpoint = payload.id
         ? `/api/articles/${payload.id}`
         : "/api/articles";
@@ -230,7 +227,9 @@ export function AdminClient({
 
       setEditorOpen(false);
       setEditingArticle(null);
-      showToast(payload.id ? "Article updated in Supabase." : "Article saved to Supabase.");
+      showToast(
+        payload.id ? "Article updated in Cloudflare D1." : "Article saved to Cloudflare D1."
+      );
       return null;
     }
 
@@ -324,7 +323,7 @@ export function AdminClient({
   const handleDeleteArticle = async (id: string) => {
     if (profile?.role !== "editor") return;
 
-    if (mode === "supabase") {
+    if (mode === "cloudflare") {
       const res = await fetch(`/api/articles/${id}`, { method: "DELETE" });
       if (!res.ok) {
         const data = (await res.json()) as { error?: string };
@@ -393,11 +392,11 @@ export function AdminClient({
               <div className="border border-rule bg-paper p-4 text-[0.84rem] text-ink-soft space-y-2 leading-relaxed">
                 <p className="font-bold text-ink flex items-center gap-1.5">
                   <Database className="w-4 h-4 text-accent" aria-hidden="true" />
-                  Supabase Keys Not Added Yet — Preview Mode Ready
+                  Cloudflare D1 Keys Not Added Yet — Preview Mode Ready
                 </p>
                 <p>
-                  Copy <code>.env.example</code> to <code>.env.local</code>, add your Supabase URL and anon key, and run{" "}
-                  <code>supabase/migrations/001_stage2_schema.sql</code> to enable live authentication, database storage, and photo uploads.
+                  Copy <code>.env.example</code> to <code>.env.local</code>, add your Cloudflare Account ID, D1 Database ID, and API Token, and run{" "}
+                  <code>cloudflare/schema.sql</code> in the D1 Console to enable live authentication and persistent storage.
                 </p>
               </div>
 
@@ -422,7 +421,7 @@ export function AdminClient({
               </div>
             </div>
           ) : (
-            <form onSubmit={handleSupabaseLogin} className="space-y-4 font-sans">
+            <form onSubmit={handleCloudflareLogin} className="space-y-4 font-sans">
               {authError && (
                 <div
                   role="alert"
@@ -515,12 +514,12 @@ export function AdminClient({
             <span
               className={cn(
                 "px-2 py-0.5 border",
-                mode === "supabase"
+                mode === "cloudflare"
                   ? "border-ink text-ink bg-paper-bright"
                   : "border-rule text-ink-muted bg-paper-fold"
               )}
             >
-              {mode === "supabase" ? "Supabase Connected" : "Local Preview Mode"}
+              {mode === "cloudflare" ? "Cloudflare D1 Connected" : "Local Preview Mode"}
             </span>
           </div>
           <h1 className="font-masthead text-3xl sm:text-4xl font-black text-ink">
