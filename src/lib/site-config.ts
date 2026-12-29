@@ -11,7 +11,7 @@ export const SITE_CONFIG = {
   email: "newsdesk@leadupnews.com",
   adsEmail: "advertising@leadupnews.com",
   grievanceEmail: "grievance@leadupnews.com",
-  phone: "+91 11 4000 0192 (Placeholder)",
+  phone: "+91 98152 90009",
   address: "Press Annex, 14 Civic Avenue, New Delhi 110001 (Placeholder)",
 };
 
@@ -81,28 +81,28 @@ export const CATEGORY_MAP = Object.fromEntries(
 export const SOCIAL_LINKS: SocialLink[] = [
   {
     name: "YouTube",
-    href: "https://youtube.com/@leadupsociallyfocus-placeholder",
-    handle: "@LeadUpSociallyFocus",
+    href: "https://youtube.com/@leadupsociallyfocus5893?si=OUC3T8ETt4ia07P8",
+    handle: "@leadupsociallyfocus5893",
   },
   {
     name: "Facebook",
-    href: "https://facebook.com/leadupsociallyfocus-placeholder",
-    handle: "fb.com/leadupsociallyfocus",
+    href: "https://www.facebook.com/share/1NMHipq5Ae/?mibextid=wwXIfr",
+    handle: "Lead Up Socially Focus",
   },
   {
     name: "Instagram",
-    href: "https://instagram.com/leadupsociallyfocus-placeholder",
-    handle: "@leadupsociallyfocus",
+    href: "https://www.instagram.com/leadupsocially?bqrl=eDcxbnl5ZmtyMDR5",
+    handle: "@leadupsocially",
   },
   {
     name: "X",
-    href: "https://x.com/lusf_news_placeholder",
-    handle: "@lusf_news",
+    href: "https://x.com/leadupsocially?s=11&t=Jc9db7YEybR5fhlRrVYUfA",
+    handle: "@leadupsocially",
   },
   {
     name: "WhatsApp Channel",
-    href: "https://whatsapp.com/channel/placeholder",
-    handle: "Daily Briefings Channel",
+    href: "https://wa.me/919815290009",
+    handle: "+91 98152 90009",
   },
 ];
 

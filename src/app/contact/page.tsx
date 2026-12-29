@@ -45,7 +45,7 @@ export default function ContactPage() {
         <aside className="lg:col-span-5 space-y-6 font-sans">
           <div className="border border-rule bg-paper-bright p-6 space-y-4">
             <h2 className="text-[0.72rem] font-bold uppercase tracking-[0.16em] text-accent border-b border-rule pb-2">
-              Newsroom Directory (Placeholders)
+              Newsroom Directory
             </h2>
             <p className="flex items-start gap-2.5 text-[0.88rem] text-ink-soft">
               <Mail className="w-4 h-4 text-accent mt-0.5 shrink-0" aria-hidden="true" />

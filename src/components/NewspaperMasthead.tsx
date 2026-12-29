@@ -41,7 +41,7 @@ export function NewspaperMasthead() {
                   href={social.href}
                   target="_blank"
                   rel="noopener noreferrer"
-                  aria-label={`${SITE_CONFIG.name} on ${social.name} (placeholder link)`}
+                  aria-label={`${SITE_CONFIG.name} on ${social.name}`}
                   className="text-ink-muted hover:text-accent transition-colors"
                 >
                   <SocialIcon name={social.name} className="w-3.5 h-3.5" />
